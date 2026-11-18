@@ -2263,20 +2263,11 @@ Instructions:
 	): Promise<ReviewSummary | null> {
 		const model = ctx.model;
 		if (!model) throw new Error("No model available for summarization");
-		const auth = await ctx.modelRegistry.getApiKeyAndHeaders(model);
-		if (!auth.ok) throw new Error(auth.error);
-
 		const report = findReviewReport(ctx);
 		const { entries } = collectEntriesForBranchSummary(ctx.sessionManager, ctx.sessionManager.getLeafId(), originId);
 		const result = await generateBranchSummary(entries, {
-			model: auth.baseUrl ? { ...model, baseUrl: auth.baseUrl } : model,
-			apiKey: auth.apiKey,
-			headers: auth.headers
-				? Object.fromEntries(
-						Object.entries(auth.headers).filter((header): header is [string, string] => header[1] !== null),
-					)
-				: undefined,
-			env: auth.env,
+			model,
+			streamFn: (m, context, options) => ctx.modelRegistry.streamSimple(m, context, options),
 			signal,
 			customInstructions: report ? REVIEW_HANDOFF_PROMPT : REVIEW_SUMMARY_PROMPT,
 			replaceInstructions: true,
