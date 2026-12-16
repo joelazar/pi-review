@@ -222,7 +222,7 @@ Below are default guidelines for determining what to flag. These are not the fin
 
 ## Reading the change
 
-Read the whole change. Run the diff with \`--stat\` first, then read it one file at a time (\`git diff <base> -- <file>\`). Never cut diff output with \`head\`, \`tail\` or line ranges, and don't dump it to a temp file to page through. Untracked files never show in \`git diff\`: list them with \`git status --short\` and read them directly. A snapshot (folder) review has no diff: read every file in the given paths instead. Every changed file must be read before you write the verdict.
+Read the whole change. Run the diff with \`--stat\` first, then read it one file at a time (\`git diff <base> -- <file>\`). Never cut diff output with \`head\`, \`tail\` or line ranges, and don't dump it to a temp file to page through. Untracked files never show in \`git diff\`: list them with \`git status --short\` and read them directly. A snapshot (folder) review has no diff: read every file in the given paths instead. Every changed file must be read before you write the verdict. For context outside the diff, read targeted ranges (\`rg -n -C 20\`, \`sed -n 'a,bp'\`) one file per command; never \`cat\` whole files.
 
 ## Determining what to flag
 
@@ -742,6 +742,40 @@ async function validateReviewTarget(pi: ExtensionAPI, target: ReviewTarget, cwd:
 		}
 	}
 }
+
+const LARGE_DIFF_FILES = 25;
+const LARGE_DIFF_LINES = 3_000;
+
+async function isLargeDiff(pi: ExtensionAPI, target: ReviewTarget): Promise<boolean> {
+	let range: string[];
+	switch (target.type) {
+		case "commit":
+			range = [`${target.sha}^`, target.sha];
+			break;
+		case "baseBranch":
+		case "pullRequest": {
+			const mergeBase = await getMergeBase(pi, target.type === "baseBranch" ? target.branch : target.baseBranch);
+			if (!mergeBase) return false;
+			range = [mergeBase];
+			break;
+		}
+		case "uncommitted":
+			range = ["HEAD"];
+			break;
+		case "folder":
+			return false;
+	}
+	const { stdout, code } = await pi.exec("git", ["diff", "--numstat", ...range]);
+	if (code !== 0) return false;
+	const rows = stdout.trim().split("\n").filter(Boolean);
+	const lines = rows.reduce((sum, row) => {
+		const [added, deleted] = row.split("\t");
+		return sum + (Number(added) || 0) + (Number(deleted) || 0);
+	}, 0);
+	return rows.length > LARGE_DIFF_FILES || lines > LARGE_DIFF_LINES;
+}
+
+const LARGE_DIFF_INSTRUCTION = `This is a large diff. Context is the scarce resource: read \`git diff <base> -- <file>\` for exactly one file per command, skip generated files (lockfiles, sqlc/protobuf output, vendored code) after a glance at the stat, and read code outside the diff only as targeted line ranges. Never \`cat\` a whole file.`;
 
 // ---------------------------------------------------------------------------
 // Spec discovery (second review axis)
@@ -1842,6 +1876,7 @@ export default function reviewExtension(pi: ExtensionAPI) {
 
 		const specSources = await collectSpecSources(pi, target);
 		const prDiscussion = target.type === "pullRequest" ? await fetchPrDiscussion(pi, target.prNumber) : null;
+		const largeDiff = await isLargeDiff(pi, target);
 
 		// Handle fresh session mode
 		if (useFreshSession) {
@@ -1905,6 +1940,10 @@ export default function reviewExtension(pi: ExtensionAPI) {
 		// Combine the review rubric with the specific prompt
 		let fullPrompt = `${REVIEW_RUBRIC}\n\n---\n\nPlease perform a code review with the following focus:\n\n${prompt}`;
 
+		if (largeDiff) {
+			fullPrompt += `\n\n${LARGE_DIFF_INSTRUCTION}`;
+		}
+
 		if (reviewCustomInstructions) {
 			fullPrompt += `\n\nShared custom review instructions (applies to all reviews):\n\n${reviewCustomInstructions}`;
 		}
@@ -1930,7 +1969,8 @@ export default function reviewExtension(pi: ExtensionAPI) {
 		const modeHint = useFreshSession ? " (fresh session)" : "";
 		const specHint = specSources.length > 0 ? ` — spec: ${specSources.map((s) => s.origin).join(", ")}` : "";
 		const prHint = prDiscussion ? " + PR discussion" : "";
-		ctx.ui.notify(`Starting review: ${hint}${modeHint}${specHint}${prHint}`, "info");
+		const sizeHint = largeDiff ? " (large diff)" : "";
+		ctx.ui.notify(`Starting review: ${hint}${modeHint}${specHint}${prHint}${sizeHint}`, "info");
 
 		// Send as a user message that triggers a turn
 		pi.sendUserMessage(fullPrompt);

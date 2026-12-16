@@ -63,6 +63,10 @@ repeated. This context is not treated as spec and is truncated to 8,000 characte
 PR mode refuses to start when the local HEAD after `gh pr checkout` is not the PR head
 commit, so a stale worktree never gets reviewed.
 
+Diffs over 25 files or 3,000 changed lines get an extra instruction to read one file per
+command, skip generated files, and never `cat` whole files, to stay inside the context
+window.
+
 ## Two axes
 
 Findings are reported under two headings that stay separate, since one can pass while the
