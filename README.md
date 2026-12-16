@@ -155,6 +155,9 @@ works from the full summary instead.
 "Return and comment on PR" turns the checked findings into a pending GitHub review. It
 is blocked when the PR head moved past your local `HEAD`.
 
+`/review-comment` runs the same flow without leaving the review, so you can keep
+discussing or run it again later. It works in any session whose HEAD has an open PR.
+
 1. Pick findings in the findings picker.
 2. The session model drafts a review body plus one comment per finding, in your review
    voice, taking the discussion after the report into account.

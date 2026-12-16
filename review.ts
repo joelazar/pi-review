@@ -33,6 +33,8 @@
  * - In PR mode the author, labels, unresolved review threads, review bodies and
  *   conversation comments are appended as context (not spec).
  *
+ * `/review-comment` posts findings as a pending GitHub review without leaving the review.
+ *
  * Report shape:
  * - The report opens with a `## Summary` of what the change does, then Findings,
  *   Spec, Verdict and Human Reviewer Callouts.
@@ -126,7 +128,7 @@ function setReviewWidget(ctx: ExtensionContext, active: boolean) {
 	}
 
 	ctx.ui.setWidget("review", (_tui, theme) => {
-		const message = "Review session active, return with /end-review";
+		const message = "Review session active, return with /end-review, post findings with /review-comment";
 		const text = new Text(theme.fg("warning", message), 0, 0);
 		return {
 			render(width: number) {
@@ -2734,7 +2736,7 @@ Rules:
 		}
 	}
 
-	async function commentOnPr(ctx: ExtensionCommandContext, pr: OpenPr): Promise<void> {
+	async function commentOnPr(ctx: ExtensionCommandContext, pr: OpenPr, returnAfter: boolean): Promise<void> {
 		const { stdout: head } = await pi.exec("git", ["rev-parse", "HEAD"]);
 		if (head.trim() !== pr.headRefOid) {
 			ctx.ui.notify(`PR moved to \`${pr.headRefOid.slice(0, 7)}\`, pull or re-review first.`, "error");
@@ -2749,7 +2751,7 @@ Rules:
 		}
 		const selected = await showFindingsPicker(ctx, findings);
 		if (!selected?.length) {
-			ctx.ui.notify("Cancelled. Use /end-review to try again.", "info");
+			ctx.ui.notify("Cancelled.", "info");
 			return;
 		}
 
@@ -2783,12 +2785,35 @@ Rules:
 		}
 
 		if (!(await reviewAndPostDrafts(ctx, state))) {
-			ctx.ui.notify("Cancelled. Use /end-review to try again.", "info");
+			ctx.ui.notify("Cancelled.", "info");
 			return;
 		}
 
-		const result = await executeEndReviewAction(ctx, "returnOnly", { notifySuccess: false });
-		if (result === "ok") ctx.ui.notify(`Pending review updated, submit it on GitHub: ${pr.url}`, "info");
+		if (returnAfter && (await executeEndReviewAction(ctx, "returnOnly", { notifySuccess: false })) !== "ok") return;
+		ctx.ui.notify(`Pending review updated, submit it on GitHub: ${pr.url}`, "info");
+	}
+
+	async function runReviewComment(ctx: ExtensionCommandContext): Promise<void> {
+		if (!ctx.hasUI) {
+			ctx.ui.notify("/review-comment requires interactive mode", "error");
+			return;
+		}
+		if (endReviewInProgress) {
+			ctx.ui.notify("/end-review is already running", "info");
+			return;
+		}
+
+		endReviewInProgress = true;
+		try {
+			const pr = await getOpenPrForHead(pi);
+			if (!pr) {
+				ctx.ui.notify("No open GitHub PR for HEAD.", "error");
+				return;
+			}
+			await commentOnPr(ctx, pr, false);
+		} finally {
+			endReviewInProgress = false;
+		}
 	}
 
 	async function runEndReview(ctx: ExtensionCommandContext): Promise<void> {
@@ -2819,7 +2844,7 @@ Rules:
 			}
 
 			if (choice === COMMENT_ON_PR_CHOICE && pr) {
-				await commentOnPr(ctx, pr);
+				await commentOnPr(ctx, pr, true);
 				return;
 			}
 
@@ -2850,6 +2875,13 @@ Rules:
 			endReviewInProgress = false;
 		}
 	}
+
+	pi.registerCommand("review-comment", {
+		description: "Post review findings as a pending GitHub PR review, staying in the review",
+		handler: async (_args, ctx) => {
+			await runReviewComment(ctx);
+		},
+	});
 
 	// Register the /end-review command
 	pi.registerCommand("end-review", {
