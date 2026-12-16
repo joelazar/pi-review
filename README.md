@@ -60,6 +60,9 @@ review bodies, and conversation comments as context, so it knows the intent and 
 concerns already raised. Findings that an unresolved thread already raises are not
 repeated. This context is not treated as spec and is truncated to 8,000 characters.
 
+PR mode refuses to start when the local HEAD after `gh pr checkout` is not the PR head
+commit, so a stale worktree never gets reviewed.
+
 ## Two axes
 
 Findings are reported under two headings that stay separate, since one can pass while the

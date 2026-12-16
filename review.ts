@@ -598,10 +598,13 @@ function parsePrReference(ref: string): number | null {
 /**
  * Get PR information from GitHub CLI
  */
-async function getPrInfo(pi: ExtensionAPI, prNumber: number): Promise<{ baseBranch: string; title: string; headBranch: string } | null> {
+async function getPrInfo(
+	pi: ExtensionAPI,
+	prNumber: number,
+): Promise<{ baseBranch: string; title: string; headBranch: string; headSha: string } | null> {
 	const { stdout, code } = await pi.exec("gh", [
 		"pr", "view", String(prNumber),
-		"--json", "baseRefName,title,headRefName",
+		"--json", "baseRefName,title,headRefName,headRefOid",
 	]);
 
 	if (code !== 0) return null;
@@ -612,6 +615,7 @@ async function getPrInfo(pi: ExtensionAPI, prNumber: number): Promise<{ baseBran
 			baseBranch: data.baseRefName,
 			title: data.title,
 			headBranch: data.headRefName,
+			headSha: data.headRefOid,
 		};
 	} catch {
 		return null;
@@ -1365,6 +1369,15 @@ export default function reviewExtension(pi: ExtensionAPI) {
 
 		if (!checkoutResult.success) {
 			ctx.ui.notify(`Failed to checkout PR: ${checkoutResult.error}`, "error");
+			return null;
+		}
+
+		const { stdout: head } = await pi.exec("git", ["rev-parse", "HEAD"]);
+		if (head.trim() !== prInfo.headSha) {
+			ctx.ui.notify(
+				`Local HEAD \`${head.trim().slice(0, 7)}\` is not the PR head \`${prInfo.headSha.slice(0, 7)}\`. Pull the branch, then review again.`,
+				"error",
+			);
 			return null;
 		}
 
