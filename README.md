@@ -55,9 +55,10 @@ The report opens with `## Summary`: 2-5 bullets on what the change does and why,
 judgement. Then come `## Findings`, `## Spec`, `## Verdict` (one line per axis), and the
 human reviewer callouts.
 
-In PR mode the review also gets the PR author, labels, review bodies, and conversation
-comments as context, so it knows the intent and the concerns already raised. This context
-is not treated as spec and is truncated to 8,000 characters.
+In PR mode the review also gets the PR author, labels, unresolved inline review threads,
+review bodies, and conversation comments as context, so it knows the intent and the
+concerns already raised. Findings that an unresolved thread already raises are not
+repeated. This context is not treated as spec and is truncated to 8,000 characters.
 
 ## Two axes
 

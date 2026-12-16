@@ -30,8 +30,8 @@
  *   commit messages are fetched via `linear issue describe` / `gh issue view`,
  *   plus the PR description in PR mode. The review then reports a separate Spec
  *   section covering missing requirements, scope creep and wrong implementations.
- * - In PR mode the author, labels, review bodies and conversation comments are
- *   appended as context (not spec).
+ * - In PR mode the author, labels, unresolved review threads, review bodies and
+ *   conversation comments are appended as context (not spec).
  *
  * Report shape:
  * - The report opens with a `## Summary` of what the change does, then Findings,
@@ -817,11 +817,39 @@ type PrDiscussion = {
 	reviews: { author: { login: string } | null; state: string; body: string }[];
 };
 
+type ReviewThread = {
+	isResolved: boolean;
+	isOutdated: boolean;
+	path: string;
+	line: number | null;
+	comments: { nodes: { author: { login: string } | null; body: string }[] };
+};
+
+async function fetchOpenReviewThreads(pi: ExtensionAPI, prNumber: number): Promise<string[]> {
+	const { stdout, code } = await pi.exec("gh", [
+		"api", "graphql",
+		"-F", "owner={owner}", "-F", "repo={repo}", "-F", `n=${prNumber}`,
+		"-f", "query=query($owner: String!, $repo: String!, $n: Int!) { repository(owner: $owner, name: $repo) { pullRequest(number: $n) { reviewThreads(first: 100) { nodes { isResolved isOutdated path line comments(first: 20) { nodes { author { login } body } } } } } } }",
+	]);
+	if (code !== 0 || !stdout.trim()) return [];
+
+	const threads = (JSON.parse(stdout) as { data: { repository: { pullRequest: { reviewThreads: { nodes: ReviewThread[] } } } } })
+		.data.repository.pullRequest.reviewThreads.nodes;
+	return threads
+		.filter((t) => !t.isResolved)
+		.map((t) => {
+			const location = `${t.path}${t.line === null ? "" : `:${t.line}`}${t.isOutdated ? " (outdated)" : ""}`;
+			const replies = t.comments.nodes.map((c) => `  - @${c.author?.login ?? "ghost"}: ${c.body.trim()}`);
+			return [`- \`${location}\``, ...replies].join("\n");
+		});
+}
+
 async function fetchPrDiscussion(pi: ExtensionAPI, prNumber: number): Promise<string | null> {
 	const { stdout, code } = await pi.exec("gh", ["pr", "view", String(prNumber), "--json", "author,labels,comments,reviews"]);
 	if (code !== 0 || !stdout.trim()) return null;
 
 	const data = JSON.parse(stdout) as PrDiscussion;
+	const threads = await fetchOpenReviewThreads(pi, prNumber);
 	const lines = [`Author: @${data.author?.login ?? "ghost"}`];
 	if (data.labels.length > 0) lines.push(`Labels: ${data.labels.map((l) => l.name).join(", ")}`);
 
@@ -829,13 +857,14 @@ async function fetchPrDiscussion(pi: ExtensionAPI, prNumber: number): Promise<st
 		...data.reviews.filter((r) => r.body.trim()).map((r) => `- @${r.author?.login ?? "ghost"} (review, ${r.state}): ${r.body.trim()}`),
 		...data.comments.filter((c) => c.body.trim()).map((c) => `- @${c.author?.login ?? "ghost"}: ${c.body.trim()}`),
 	];
+	if (threads.length > 0) lines.push("", "Unresolved review threads:", ...threads);
 	if (entries.length > 0) lines.push("", "Conversation:", ...entries);
 
 	return truncateSpec(lines.join("\n"));
 }
 
 function formatPrDiscussionSection(prNumber: number, discussion: string): string {
-	return `Pull request #${prNumber} context (use it to understand intent and concerns already raised; it is not a spec and does not replace reading the diff):\n\n${discussion}`;
+	return `Pull request #${prNumber} context (use it to understand intent and concerns already raised; it is not a spec and does not replace reading the diff). Do not report a finding that an unresolved review thread already raises; if you agree with a thread, mention it in one line under Human Reviewer Callouts instead:\n\n${discussion}`;
 }
 
 /**
