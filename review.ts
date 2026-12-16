@@ -2579,7 +2579,7 @@ Rules:
 		return response.data;
 	}
 
-	type PendingReview = { id: string; threads: Array<{ path: string; line: number | null }> };
+	type PendingReview = { id: string; body: string; threads: Array<{ path: string; line: number | null }> };
 
 	async function findPendingReview(pr: OpenPr): Promise<PendingReview | undefined> {
 		type Data = {
@@ -2587,6 +2587,7 @@ Rules:
 				reviews: {
 					nodes: Array<{
 						id: string;
+						body: string;
 						viewerDidAuthor: boolean;
 						comments: { nodes: Array<{ path: string; line: number | null }> };
 					}>;
@@ -2594,16 +2595,19 @@ Rules:
 			};
 		};
 		const data = await ghGraphql<Data>(
-			`query($id: ID!) { node(id: $id) { ... on PullRequest { reviews(states: [PENDING], first: 20) { nodes { id viewerDidAuthor comments(first: 100) { nodes { path line } } } } } } }`,
+			`query($id: ID!) { node(id: $id) { ... on PullRequest { reviews(states: [PENDING], first: 20) { nodes { id body viewerDidAuthor comments(first: 100) { nodes { path line } } } } } } }`,
 			{ id: pr.id },
 		);
 		const mine = data.node.reviews.nodes.find((review) => review.viewerDidAuthor);
-		return mine && { id: mine.id, threads: mine.comments.nodes };
+		return mine && { id: mine.id, body: mine.body, threads: mine.comments.nodes };
 	}
 
 	type DraftsState = {
 		pr: OpenPr;
 		reviewId?: string;
+		/** Body and thread count of the pending review as it is on GitHub. */
+		reviewBody: string;
+		reviewThreadCount: number;
 		/** Index 0 is the review body, then one entry per thread. */
 		bodies: string[];
 		threads: PrThread[];
@@ -2641,19 +2645,37 @@ Rules:
 	 * retry after an error only sends what is left.
 	 */
 	async function postDrafts(state: DraftsState): Promise<void> {
-		if (!state.reviewId) {
-			const data = await ghGraphql<{ addPullRequestReview: { pullRequestReview: { id: string } } }>(
-				`mutation($pr: ID!, $oid: GitObjectID!) { addPullRequestReview(input: { pullRequestId: $pr, commitOID: $oid }) { pullRequestReview { id } } }`,
-				{ pr: state.pr.id, oid: state.pr.headRefOid },
+		const body = state.checked[0] && !state.posted[0] ? state.bodies[0].trim() : "";
+
+		// GitHub refuses to edit the body of a pending review created without one, so the
+		// body has to go in at creation. Recreate a bodiless review only when that loses nothing.
+		if (state.reviewId && body && !state.reviewBody) {
+			if (state.reviewThreadCount > 0) {
+				throw new Error(
+					"your pending review on GitHub has comments but no body, and GitHub won't add one. Submit or discard it, or uncheck the body.",
+				);
+			}
+			await ghGraphql(
+				`mutation($id: ID!) { deletePullRequestReview(input: { pullRequestReviewId: $id }) { clientMutationId } }`,
+				{ id: state.reviewId },
 			);
-			state.reviewId = data.addPullRequestReview.pullRequestReview.id;
+			state.reviewId = undefined;
 		}
 
-		if (state.checked[0] && !state.posted[0]) {
+		if (!state.reviewId) {
+			const data = await ghGraphql<{ addPullRequestReview: { pullRequestReview: { id: string } } }>(
+				`mutation($pr: ID!, $oid: GitObjectID!, $body: String) { addPullRequestReview(input: { pullRequestId: $pr, commitOID: $oid, body: $body }) { pullRequestReview { id } } }`,
+				{ pr: state.pr.id, oid: state.pr.headRefOid, body: body || undefined },
+			);
+			state.reviewId = data.addPullRequestReview.pullRequestReview.id;
+		} else if (body) {
 			await ghGraphql(
 				`mutation($id: ID!, $body: String!) { updatePullRequestReview(input: { pullRequestReviewId: $id, body: $body }) { clientMutationId } }`,
-				{ id: state.reviewId, body: state.bodies[0] },
+				{ id: state.reviewId, body },
 			);
+		}
+		if (body) {
+			state.reviewBody = body;
 			state.posted[0] = true;
 		}
 
@@ -2673,6 +2695,7 @@ Rules:
 				},
 			);
 			state.posted[row] = true;
+			state.reviewThreadCount++;
 		}
 	}
 
@@ -2746,6 +2769,8 @@ Rules:
 			state = {
 				pr,
 				reviewId: pending?.id,
+				reviewBody: pending?.body ?? "",
+				reviewThreadCount: pending?.threads.length ?? 0,
 				bodies: [anchored.body, ...anchored.threads.map((thread) => thread.body)],
 				threads: anchored.threads,
 				checked: alreadyPosted.map((posted) => !posted),
